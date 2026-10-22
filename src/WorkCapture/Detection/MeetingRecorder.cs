@@ -30,12 +30,6 @@ public sealed class MeetingRecorder : IDisposable
     private static readonly TimeSpan MaxCall = TimeSpan.FromHours(8);
     private const string Root = @"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
 
-    // Window titles are read from these processes during a call (plus whatever exe holds the mic).
-    private static readonly HashSet<string> MeetingProcesses = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "ms-teams", "Teams", "Zoom", "RingCentral", "RingCentralMeetings", "CiscoCollabHost",
-        "webexmta", "atmgr", "3CXDesktopApp", "3CXSoftphone", "slack", "chrome", "msedge", "firefox",
-    };
 
     private readonly Database _db;
     private readonly SecretRedactor _redactor = new();
@@ -158,12 +152,15 @@ public sealed class MeetingRecorder : IDisposable
         return start > 0 && (stop == 0 || stop < start);
     }
 
-    /// <summary>Visible window titles of meeting apps and of whatever exe holds the mic.</summary>
+    /// <summary>
+    /// Visible window titles of the app(s) HOLDING THE MIC only. The first real call (10-22,
+    /// RingCentral) also picked up an idle Teams window ("Calendar | Tier3 MSP | ..."), which
+    /// would have billed the phone call to Tier3.
+    /// </summary>
     private List<string> CallWindowTitles(List<string> micApps)
     {
-        var wanted = new HashSet<string>(MeetingProcesses, StringComparer.OrdinalIgnoreCase);
-        foreach (var a in micApps) wanted.Add(a);
-        if (micApps.Any(a => a.Equals("MSTeams", StringComparison.OrdinalIgnoreCase))) wanted.Add("ms-teams");
+        var wanted = new HashSet<string>(micApps, StringComparer.OrdinalIgnoreCase);
+        if (micApps.Any(a => a.Equals("MSTeams", StringComparison.OrdinalIgnoreCase))) { wanted.Add("ms-teams"); wanted.Add("Teams"); }
 
         var titles = new List<string>();
         var pidNames = new Dictionary<uint, string>();
