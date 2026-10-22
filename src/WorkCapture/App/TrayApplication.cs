@@ -28,6 +28,7 @@ public class TrayApplication : IDisposable
     private readonly AppFilterConfig _appFilter;
     private readonly KeystrokeRecorder? _keystrokeRecorder;   // null unless keystrokes.enabled
     private readonly ActivityRecorder _activityRecorder;      // 5 s activity stream (always on)
+    private readonly MeetingRecorder? _meetingRecorder;       // meetings mode (BRAD-PC) only
 
     // Screen text (title, URL, UI Automation text, OCR) is scrubbed of credentials, tokens, card
     // numbers etc. BEFORE it reaches SQLite, the sidecar, the vision call or the upload. General
@@ -96,7 +97,12 @@ public class TrayApplication : IDisposable
         _activityRecorder = new ActivityRecorder(_db, () => _activityMonitor.IdleSeconds);
         _activityRecorder.Attach(_activityMonitor.Hook);
 
-        if (settings.Keystrokes.Enabled)
+        if (settings.MeetingsMode)
+        {
+            _meetingRecorder = new MeetingRecorder(_db);
+            Logger.Info("MEETINGS MODE: calls only. No screenshots, no keystrokes, no activity stream.");
+        }
+        else if (settings.Keystrokes.Enabled)
         {
             _keystrokeRecorder = new KeystrokeRecorder(_db);
             _keystrokeRecorder.Attach(_activityMonitor.Hook);
@@ -228,6 +234,18 @@ public class TrayApplication : IDisposable
         _running = true;
         _paused = false;
 
+        if (_meetingRecorder != null)
+        {
+            // Meetings mode: the call recorder and the upload. Nothing that watches the screen
+            // or the keyboard runs on Brad's desk machine.
+            _meetingRecorder.Start();
+            _syncService.Start();
+            _ = AutoUpdateCheckAsync();
+            UpdateTrayIcon(Color.LimeGreen, "Meetings mode");
+            Logger.Info("Meetings mode started");
+            return;
+        }
+
         // Start activity monitoring
         _activityMonitor.Start();
         _activityRecorder.Start();
@@ -256,6 +274,7 @@ public class TrayApplication : IDisposable
         _captureTask?.Wait(TimeSpan.FromSeconds(5));
 
         // Stop activity monitoring (recorder first, so it flushes open lines)
+        _meetingRecorder?.Stop();
         _keystrokeRecorder?.Stop();
         _activityRecorder.Stop();
         _activityMonitor.Stop();
@@ -748,7 +767,7 @@ public class TrayApplication : IDisposable
     {
         _paused = true;
         _keystrokeRecorder?.SetPaused(true);
-        _activityRecorder.Stop();
+        if (_meetingRecorder != null) _meetingRecorder.Stop(); else _activityRecorder.Stop();
         UpdateTrayIcon(Color.Yellow, "Paused");
         Logger.Info("Capture paused");
     }
@@ -757,7 +776,8 @@ public class TrayApplication : IDisposable
     {
         _paused = false;
         _keystrokeRecorder?.SetPaused(false);
-        _activityRecorder.Start();
+        // Meetings mode must never start the activity recorder on BRAD-PC.
+        if (_meetingRecorder != null) _meetingRecorder.Start(); else _activityRecorder.Start();
         UpdateTrayIcon(Color.LimeGreen, "Running");
         Logger.Info("Capture resumed");
     }
@@ -910,6 +930,7 @@ public class TrayApplication : IDisposable
             icon.Dispose();
         _iconCache.Clear();
         _screenCapture.Dispose();
+        _meetingRecorder?.Dispose();
         _keystrokeRecorder?.Dispose();
         _activityRecorder.Dispose();
         _activityMonitor.Dispose();

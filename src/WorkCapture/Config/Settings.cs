@@ -15,6 +15,14 @@ public class Settings
     public UpdateSettings Update { get; set; } = new();
     public KeystrokeSettings Keystrokes { get; set; } = new();
 
+    /// <summary>
+    /// "capture" (default): the normal VM agent. "meetings": BRAD-PC only, records calls
+    /// (mic/camera use + call window titles) and nothing else: no screenshots, no keystrokes,
+    /// no activity stream.
+    /// </summary>
+    public string Mode { get; set; } = "capture";
+    public bool MeetingsMode => string.Equals(Mode, "meetings", StringComparison.OrdinalIgnoreCase);
+
     private static readonly string DataConfigDir = @"C:\WorkCapture\config";
     private static readonly string AppConfigDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "config");
 

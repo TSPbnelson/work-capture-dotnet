@@ -111,6 +111,17 @@ public class Database : IDisposable
             );
             CREATE INDEX IF NOT EXISTS idx_activity_synced ON activity_buckets(synced, id);
 
+            -- Meetings mode (BRAD-PC): one row per call, from mic/camera use. No content.
+            CREATE TABLE IF NOT EXISTS meeting_calls (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                start_time TEXT NOT NULL,
+                end_time TEXT NOT NULL,
+                apps TEXT,
+                titles TEXT,
+                camera INTEGER DEFAULT 0,
+                synced INTEGER DEFAULT 0
+            );
+
             CREATE INDEX IF NOT EXISTS idx_events_timestamp ON capture_events(timestamp);
             CREATE INDEX IF NOT EXISTS idx_typed_text_start ON typed_text(start_time);
             CREATE INDEX IF NOT EXISTS idx_events_client ON capture_events(client_code);
@@ -200,6 +211,21 @@ public class Database : IDisposable
         return (long)cmd.ExecuteScalar()!;
     }
 
+    public void InsertMeetingCall(DateTime start, DateTime end, string apps, string titlesJson, bool camera)
+    {
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"INSERT INTO meeting_calls (start_time, end_time, apps, titles, camera)
+                            VALUES (@s, @e, @apps, @titles, @cam)";
+        cmd.Parameters.AddWithValue("@s", start.ToString("O"));
+        cmd.Parameters.AddWithValue("@e", end.ToString("O"));
+        cmd.Parameters.AddWithValue("@apps", apps);
+        cmd.Parameters.AddWithValue("@titles", titlesJson);
+        cmd.Parameters.AddWithValue("@cam", camera ? 1 : 0);
+        cmd.ExecuteNonQuery();
+    }
+
     public void InsertActivityBucket(WorkCapture.Detection.ActivityBucket b)
     {
         using var conn = new SqliteConnection(_connectionString);
@@ -234,7 +260,7 @@ public class Database : IDisposable
     /// </summary>
     public (List<long> Ids, List<Dictionary<string, object?>> Rows) GetUnsyncedRows(string table, int limit)
     {
-        if (table is not ("activity_buckets" or "typed_text"))
+        if (table is not ("activity_buckets" or "typed_text" or "meeting_calls"))
             throw new ArgumentException($"Unknown table {table}");
 
         using var conn = new SqliteConnection(_connectionString);
@@ -263,7 +289,7 @@ public class Database : IDisposable
 
     public void MarkRowsSynced(string table, IReadOnlyList<long> ids)
     {
-        if (table is not ("activity_buckets" or "typed_text"))
+        if (table is not ("activity_buckets" or "typed_text" or "meeting_calls"))
             throw new ArgumentException($"Unknown table {table}");
         if (ids.Count == 0) return;
 
@@ -469,6 +495,9 @@ public class Database : IDisposable
             WHERE start_time < @cutoff;
 
             DELETE FROM activity_buckets
+            WHERE start_time < @cutoff;
+
+            DELETE FROM meeting_calls
             WHERE start_time < @cutoff;
         ";
         cmd.Parameters.AddWithValue("@cutoff", cutoff);
