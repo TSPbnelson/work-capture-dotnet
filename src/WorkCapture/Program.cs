@@ -23,14 +23,27 @@ internal static class Program
             return;
         }
 
-        // Worker (default, or "--worker" launched by the broker). One instance PER SESSION: the
-        // mutex name is session-local, so a worker can run in each session the broker launches into.
-        using var mutex = new Mutex(true, "WorkCapture_SingleInstance", out bool createdNew);
-        if (!createdNew)
+        // Breadcrumb before anything else, so a worker that dies during early startup still leaves a
+        // trace even though the normal Logger isn't up yet.
+        try { System.IO.File.AppendAllText(@"C:\WorkCapture\logs\worker-startup.log",
+            $"{DateTime.Now:o} worker Main entered, args=[{string.Join(" ", args)}]\n"); } catch { }
+
+        // Worker. When launched by the broker (--worker) the broker already guarantees exactly ONE
+        // worker in the active session, so the single-instance mutex is SKIPPED. That guard was
+        // colliding under the broker — every broker-launched worker exited on it before startup,
+        // which the broker saw as a dead worker and relaunched, 5 s forever. The guard stays only for
+        // a hand-started worker (no --worker arg).
+        bool brokerManaged = Array.Exists(args, a => a.Equals("--worker", StringComparison.OrdinalIgnoreCase));
+        Mutex? mutex = null;
+        if (!brokerManaged)
         {
-            MessageBox.Show("Work Capture is already running.", "Work Capture",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
+            mutex = new Mutex(true, "WorkCapture_SingleInstance", out bool createdNew);
+            if (!createdNew)
+            {
+                MessageBox.Show("Work Capture is already running.", "Work Capture",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
         }
 
         // Enable visual styles for modern UI
@@ -68,6 +81,7 @@ internal static class Program
             MessageBox.Show($"Fatal error: {ex.Message}", "Work Capture Error",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
+        GC.KeepAlive(mutex);   // hold the single-instance mutex for the whole process lifetime
     }
 
     /// <summary>Run as the LocalSystem session broker (no UI).</summary>
