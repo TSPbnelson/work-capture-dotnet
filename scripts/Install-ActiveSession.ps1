@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Replaces the old per-user auto-start (which pinned one agent to a single session and went blind on
-  RDP reconnect — the bug audited 2026-11-29) with a scheduled task that Windows itself launches in
+  RDP reconnect -- the bug audited 2026-11-29) with a scheduled task that Windows itself launches in
   the interactive session at logon AND on every RDP reconnect. No SYSTEM broker: the short-lived
   SYSTEM-broker design was dropped 2026-11-30 because its CreateProcessAsUser launch built a
   subtly-wrong session token and the worker died before Main. Task Scheduler builds the correct
@@ -39,7 +39,13 @@ if (-not (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole([Securit
 }
 
 # --- detect the interactive user (the account the agent must run as) ---
+# Win32_ComputerSystem.UserName reports only a CONSOLE session, so it is blank for an RDP/ScreenConnect
+# session. Fall back to the owner of explorer.exe, which is the interactive user in any session type.
 if (-not $User) { $User = (Get-CimInstance Win32_ComputerSystem).UserName }
+if (-not $User) {
+    $User = Get-Process explorer -IncludeUserName -ErrorAction SilentlyContinue |
+            Select-Object -First 1 -ExpandProperty UserName
+}
 if (-not $User) {
     throw "No interactive user is logged on, so the worker's run-as account can't be determined. " +
           "Log the target user in and re-run, or pass -User 'DOMAIN\user'."
@@ -91,7 +97,7 @@ if ($procs.Count -ge 1) {
     Write-Host "  OK: worker running." -ForegroundColor Green
     $procs | ForEach-Object { Write-Host ("    pid=$($_.Id) session=$($_.SessionId)") -ForegroundColor Gray }
 } else {
-    Write-Host "  NONE running — the worker didn't start. Check C:\WorkCapture\logs\worker-startup.log" -ForegroundColor Red
+    Write-Host "  NONE running - the worker didn't start. Check C:\WorkCapture\logs\worker-startup.log" -ForegroundColor Red
 }
 
 Write-Host ""
