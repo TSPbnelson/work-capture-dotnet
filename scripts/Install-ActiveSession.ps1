@@ -7,12 +7,17 @@
   on RDP reconnect — the bug audited 2026-11-29) with a LocalSystem BROKER that always runs one
   capture worker in whatever session the user is actually using.
 
-    - Registers "WorkCapture Broker"          : WorkCapture.exe --broker, as SYSTEM, at startup.
-    - Registers "WorkCapture Broker Watchdog"  : re-runs the broker task every 5 min if it died.
+    - Registers ONE scheduled task "WorkCapture Broker": runs WorkCapture.exe --broker as SYSTEM at
+      startup, highest privileges, and auto-restarts itself if it ever exits (no separate watchdog).
     - REMOVES the old "WorkCapture AutoStart" / "WorkCapture Watchdog" tasks and the HKCU Run entry,
       so no user-launched instance can run alongside the broker's worker and double-bill (Rule 22).
 
-  Must run elevated (SYSTEM scheduled tasks + HKLM). Run once per VM at upgrade.
+  Uses Register-ScheduledTask (not schtasks.exe) so arguments pass cleanly — no quoting pitfalls.
+  Must run elevated. Run once per VM at upgrade.
+
+  NOTE: WorkCapture.exe is unsigned and the broker does CreateProcessAsUser, which SentinelOne reads
+  as suspicious. If S1 blocks it, add an allow/exclusion for C:\WorkCapture\WorkCapture.exe FIRST,
+  then re-run this.
 #>
 [CmdletBinding()]
 param(
@@ -21,52 +26,49 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $Exe = Join-Path $InstallDir 'WorkCapture.exe'
-if (-not (Test-Path $Exe)) { throw "WorkCapture.exe not found at $Exe. Deploy the 1.10.0 build there first." }
+if (-not (Test-Path $Exe)) { throw "WorkCapture.exe not found at $Exe. Copy the 1.10.0 build there first." }
 
-function Assert-Admin {
-    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
-    $p  = New-Object Security.Principal.WindowsPrincipal($id)
-    if (-not $p.IsInRole([Security.Principal.WindowsBuiltinRole]::Administrator)) {
-        throw "Run this elevated (Administrator)."
-    }
+$id = [Security.Principal.WindowsIdentity]::GetCurrent()
+if (-not (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole([Security.Principal.WindowsBuiltinRole]::Administrator)) {
+    throw "Run this elevated (Administrator)."
 }
-Assert-Admin
+
+$BrokerTN = 'WorkCapture Broker'
 
 Write-Host "== Removing old per-user auto-start (prevents a rogue second worker) ==" -ForegroundColor Cyan
-foreach ($tn in @('WorkCapture AutoStart','WorkCapture Watchdog')) {
-    schtasks.exe /Delete /TN $tn /F 2>$null | Out-Null
-    Write-Host "  removed task: $tn" -ForegroundColor Gray
+foreach ($tn in @('WorkCapture AutoStart','WorkCapture Watchdog','WorkCapture Broker Watchdog')) {
+    Unregister-ScheduledTask -TaskName $tn -Confirm:$false -ErrorAction SilentlyContinue
+    Write-Host "  removed task if present: $tn" -ForegroundColor Gray
 }
-# HKCU Run entry (installer added it under the current user). Remove for every loaded user hive.
-try {
-    Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'WorkCapture' -ErrorAction SilentlyContinue
-    Write-Host "  removed HKCU Run value: WorkCapture" -ForegroundColor Gray
-} catch { }
+Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'WorkCapture' -ErrorAction SilentlyContinue
+Write-Host "  removed HKCU Run value: WorkCapture (if present)" -ForegroundColor Gray
 
-Write-Host "== Registering the broker (SYSTEM) ==" -ForegroundColor Cyan
-$BrokerTN   = 'WorkCapture Broker'
-$WatchdogTN = 'WorkCapture Broker Watchdog'
-$brokerTr   = "`"$Exe`" --broker"
-
-# Broker: run at startup as SYSTEM, highest privileges (needs SeTcbPrivilege for CreateProcessAsUser).
-schtasks.exe /Create /TN $BrokerTN /TR $brokerTr /SC ONSTART /RU SYSTEM /RL HIGHEST /F | Out-Null
-Write-Host "  registered '$BrokerTN' (SYSTEM, at startup)." -ForegroundColor Green
-
-# Watchdog: every 5 min, (re)run the broker task. MultipleInstances defaults to IgnoreNew, so this
-# is a no-op while the broker is alive and restarts it if it died. Belt-and-suspenders.
-$watchTr = "schtasks.exe /Run /TN `"$BrokerTN`""
-schtasks.exe /Create /TN $WatchdogTN /TR $watchTr /SC MINUTE /MO 5 /RU SYSTEM /RL HIGHEST /F | Out-Null
-Write-Host "  registered '$WatchdogTN' (every 5 min)." -ForegroundColor Green
+Write-Host "== Registering the broker (SYSTEM, self-restarting) ==" -ForegroundColor Cyan
+$action    = New-ScheduledTaskAction  -Execute $Exe -Argument '--broker'
+$trigger   = New-ScheduledTaskTrigger -AtStartup
+$principal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+$settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable `
+                -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 5) `
+                -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName $BrokerTN -Action $action -Trigger $trigger `
+    -Principal $principal -Settings $settings -Force | Out-Null
+Write-Host "  registered '$BrokerTN' (SYSTEM, at startup, auto-restart every 5 min on failure)." -ForegroundColor Green
 
 Write-Host "== Starting now ==" -ForegroundColor Cyan
-# Stop any user-session worker/broker left running, then start the broker; it will spawn the worker
-# into the active session within one poll (~5s).
 Get-Process WorkCapture -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1
-schtasks.exe /Run /TN $BrokerTN | Out-Null
-Write-Host "  broker started. A worker should appear in your session within ~5s." -ForegroundColor Green
+Start-ScheduledTask -TaskName $BrokerTN
+Start-Sleep -Seconds 6
+
+$procs = @(Get-Process WorkCapture -ErrorAction SilentlyContinue)
+if ($procs.Count -ge 2) {
+    Write-Host "  OK: $($procs.Count) WorkCapture processes (broker + worker)." -ForegroundColor Green
+} elseif ($procs.Count -eq 1) {
+    Write-Host "  Only 1 process so far — broker may still be spawning the worker, or the worker was blocked. Re-check in a few seconds." -ForegroundColor Yellow
+} else {
+    Write-Host "  NONE running — the broker was blocked from starting (SentinelOne?). Allow $Exe in S1, then re-run." -ForegroundColor Red
+}
 
 Write-Host ""
-Write-Host "Done. WorkCapture 1.10.0 active-session mode installed." -ForegroundColor Cyan
-Write-Host "Verify:  Get-Process WorkCapture   (expect two: the SYSTEM broker + your session worker)" -ForegroundColor Gray
-Write-Host "Logs:    $InstallDir\logs\broker.log   and the usual worker log" -ForegroundColor Gray
+Write-Host "Done. Verify:  Get-Process WorkCapture | Select Id, SessionId" -ForegroundColor Gray
+Write-Host "   expect two: SessionId 0 (broker) + your session (worker). Broker log: $InstallDir\logs\broker.log" -ForegroundColor Gray
