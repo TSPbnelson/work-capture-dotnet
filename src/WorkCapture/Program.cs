@@ -14,7 +14,17 @@ internal static class Program
     [STAThread]
     static void Main(string[] args)
     {
-        // Ensure single instance
+        // --broker: run as the LocalSystem session broker (no UI). It launches a --worker into
+        // whichever session the user is actually active in, following RDP reconnects. This is the
+        // fix for the wrong-session blindness bug. See Broker/SessionBroker.cs.
+        if (Array.Exists(args, a => a.Equals("--broker", StringComparison.OrdinalIgnoreCase)))
+        {
+            RunBroker();
+            return;
+        }
+
+        // Worker (default, or "--worker" launched by the broker). One instance PER SESSION: the
+        // mutex name is session-local, so a worker can run in each session the broker launches into.
         using var mutex = new Mutex(true, "WorkCapture_SingleInstance", out bool createdNew);
         if (!createdNew)
         {
@@ -57,6 +67,24 @@ internal static class Program
             Logger.Error($"Fatal error: {ex}");
             MessageBox.Show($"Fatal error: {ex.Message}", "Work Capture Error",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    /// <summary>Run as the LocalSystem session broker (no UI).</summary>
+    private static void RunBroker()
+    {
+        try
+        {
+            var settings = Settings.Load();
+            var dir = Path.GetDirectoryName(settings.Storage.LogPath) ?? AppContext.BaseDirectory;
+            Logger.Initialize(Path.Combine(dir, "broker.log"));
+            Logger.Info("WorkCapture broker process starting...");
+            new WorkCapture.Broker.SessionBroker().Run();
+            Logger.Info("WorkCapture broker process stopped.");
+        }
+        catch (Exception ex)
+        {
+            try { Logger.Error($"Broker fatal: {ex}"); } catch { /* logging unavailable */ }
         }
     }
 }

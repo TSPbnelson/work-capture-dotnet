@@ -56,6 +56,10 @@ public class TrayApplication : IDisposable
     private Task? _captureTask;
     private int _captureCount;
     private int _skipCount;
+    // Worker session self-watch (active-session fix): exit if our OWN session stays Disconnected,
+    // so the broker can relaunch a worker in whatever session the user moves to.
+    private System.Windows.Forms.Timer? _sessionWatch;
+    private DateTime? _disconnectedSince;
     // Frames the app filter refused. Surfaced in [Status] so a silent drop is impossible.
     private int _appFilteredCount;
     private int _idleSkipCount;       // ticks skipped because the user was idle
@@ -143,8 +147,32 @@ public class TrayApplication : IDisposable
         // Start capture
         Start();
 
+        // Worker self-watch: if our own session goes Disconnected we are capturing a dead desktop.
+        // Exit so the broker starts a fresh worker in the session the user is actually using.
+        StartSessionSelfWatch();
+
         // Run message loop (required for tray icon)
         Application.Run();
+    }
+
+    private void StartSessionSelfWatch()
+    {
+        _sessionWatch = new System.Windows.Forms.Timer { Interval = 15000 };
+        _sessionWatch.Tick += (_, _) =>
+        {
+            if (WorkCapture.Detection.SessionInfo.IsCurrentSessionConnected())
+            {
+                _disconnectedSince = null;
+                return;
+            }
+            _disconnectedSince ??= DateTime.UtcNow;
+            if (DateTime.UtcNow - _disconnectedSince.Value >= TimeSpan.FromSeconds(30))
+            {
+                Logger.Info("Worker session Disconnected >=30s; exiting so the broker can relaunch in the active session.");
+                Application.Exit();
+            }
+        };
+        _sessionWatch.Start();
     }
 
     private void CreateTrayIcon()
@@ -924,6 +952,7 @@ public class TrayApplication : IDisposable
     public void Dispose()
     {
         Stop();
+        _sessionWatch?.Dispose();
         _trayIcon?.Dispose();
         _contextMenu?.Dispose();
         foreach (var icon in _iconCache.Values)
