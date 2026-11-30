@@ -28,6 +28,7 @@ public class TrayApplication : IDisposable
     private readonly AppFilterConfig _appFilter;
     private readonly KeystrokeRecorder? _keystrokeRecorder;   // null unless keystrokes.enabled
     private readonly ActivityRecorder _activityRecorder;      // 5 s activity stream (always on)
+    private readonly MeetingRecorder? _meetingRecorder;       // meetings mode (BRAD-PC) only
 
     // Screen text (title, URL, UI Automation text, OCR) is scrubbed of credentials, tokens, card
     // numbers etc. BEFORE it reaches SQLite, the sidecar, the vision call or the upload. General
@@ -55,6 +56,10 @@ public class TrayApplication : IDisposable
     private Task? _captureTask;
     private int _captureCount;
     private int _skipCount;
+    // Worker session self-watch (active-session fix): exit if our OWN session stays Disconnected,
+    // so the broker can relaunch a worker in whatever session the user moves to.
+    private System.Windows.Forms.Timer? _sessionWatch;
+    private DateTime? _disconnectedSince;
     // Frames the app filter refused. Surfaced in [Status] so a silent drop is impossible.
     private int _appFilteredCount;
     private int _idleSkipCount;       // ticks skipped because the user was idle
@@ -96,7 +101,12 @@ public class TrayApplication : IDisposable
         _activityRecorder = new ActivityRecorder(_db, () => _activityMonitor.IdleSeconds);
         _activityRecorder.Attach(_activityMonitor.Hook);
 
-        if (settings.Keystrokes.Enabled)
+        if (settings.MeetingsMode)
+        {
+            _meetingRecorder = new MeetingRecorder(_db);
+            Logger.Info("MEETINGS MODE: calls only. No screenshots, no keystrokes, no activity stream.");
+        }
+        else if (settings.Keystrokes.Enabled)
         {
             _keystrokeRecorder = new KeystrokeRecorder(_db);
             _keystrokeRecorder.Attach(_activityMonitor.Hook);
@@ -137,8 +147,33 @@ public class TrayApplication : IDisposable
         // Start capture
         Start();
 
+        // Worker self-watch: if our own session goes Disconnected we are capturing a dead desktop.
+        // Exit so this session's worker goes away; the "WorkCapture Worker" scheduled task starts a
+        // fresh worker in whatever session the user reconnects to (its reconnect trigger).
+        StartSessionSelfWatch();
+
         // Run message loop (required for tray icon)
         Application.Run();
+    }
+
+    private void StartSessionSelfWatch()
+    {
+        _sessionWatch = new System.Windows.Forms.Timer { Interval = 15000 };
+        _sessionWatch.Tick += (_, _) =>
+        {
+            if (WorkCapture.Detection.SessionInfo.IsCurrentSessionConnected())
+            {
+                _disconnectedSince = null;
+                return;
+            }
+            _disconnectedSince ??= DateTime.UtcNow;
+            if (DateTime.UtcNow - _disconnectedSince.Value >= TimeSpan.FromSeconds(30))
+            {
+                Logger.Info("Worker session Disconnected >=30s; exiting so the Worker task can relaunch in the active session.");
+                Application.Exit();
+            }
+        };
+        _sessionWatch.Start();
     }
 
     private void CreateTrayIcon()
@@ -228,6 +263,18 @@ public class TrayApplication : IDisposable
         _running = true;
         _paused = false;
 
+        if (_meetingRecorder != null)
+        {
+            // Meetings mode: the call recorder and the upload. Nothing that watches the screen
+            // or the keyboard runs on Brad's desk machine.
+            _meetingRecorder.Start();
+            _syncService.Start();
+            _ = AutoUpdateCheckAsync();
+            UpdateTrayIcon(Color.LimeGreen, "Meetings mode");
+            Logger.Info("Meetings mode started");
+            return;
+        }
+
         // Start activity monitoring
         _activityMonitor.Start();
         _activityRecorder.Start();
@@ -256,6 +303,7 @@ public class TrayApplication : IDisposable
         _captureTask?.Wait(TimeSpan.FromSeconds(5));
 
         // Stop activity monitoring (recorder first, so it flushes open lines)
+        _meetingRecorder?.Stop();
         _keystrokeRecorder?.Stop();
         _activityRecorder.Stop();
         _activityMonitor.Stop();
@@ -748,7 +796,7 @@ public class TrayApplication : IDisposable
     {
         _paused = true;
         _keystrokeRecorder?.SetPaused(true);
-        _activityRecorder.Stop();
+        if (_meetingRecorder != null) _meetingRecorder.Stop(); else _activityRecorder.Stop();
         UpdateTrayIcon(Color.Yellow, "Paused");
         Logger.Info("Capture paused");
     }
@@ -757,7 +805,8 @@ public class TrayApplication : IDisposable
     {
         _paused = false;
         _keystrokeRecorder?.SetPaused(false);
-        _activityRecorder.Start();
+        // Meetings mode must never start the activity recorder on BRAD-PC.
+        if (_meetingRecorder != null) _meetingRecorder.Start(); else _activityRecorder.Start();
         UpdateTrayIcon(Color.LimeGreen, "Running");
         Logger.Info("Capture resumed");
     }
@@ -904,12 +953,14 @@ public class TrayApplication : IDisposable
     public void Dispose()
     {
         Stop();
+        _sessionWatch?.Dispose();
         _trayIcon?.Dispose();
         _contextMenu?.Dispose();
         foreach (var icon in _iconCache.Values)
             icon.Dispose();
         _iconCache.Clear();
         _screenCapture.Dispose();
+        _meetingRecorder?.Dispose();
         _keystrokeRecorder?.Dispose();
         _activityRecorder.Dispose();
         _activityMonitor.Dispose();

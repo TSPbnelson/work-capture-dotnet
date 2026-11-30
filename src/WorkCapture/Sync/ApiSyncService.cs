@@ -464,7 +464,11 @@ public class ApiSyncService : IDisposable
         {
             var (bucketIds, buckets) = _db.GetUnsyncedRows("activity_buckets", 1000);
             var (typedIds, typed) = _db.GetUnsyncedRows("typed_text", 500);
-            if (buckets.Count == 0 && typed.Count == 0) return;
+            var (callIds, calls) = _db.GetUnsyncedRows("meeting_calls", 200);
+            // Nothing to send: still post once per sync as a check-in (queue health only), so a
+            // quiet machine (meetings mode between calls) is visibly alive on the server.
+            bool heartbeatOnly = buckets.Count == 0 && typed.Count == 0 && calls.Count == 0;
+            if (heartbeatOnly && batch > 0) return;
 
             object? queue = null;
             try
@@ -489,6 +493,7 @@ public class ApiSyncService : IDisposable
                 agent_version = AgentVersion,
                 buckets,
                 typed,
+                calls,
                 upload_queue = queue,
             };
 
@@ -518,10 +523,12 @@ public class ApiSyncService : IDisposable
 
             _db.MarkRowsSynced("activity_buckets", bucketIds);
             _db.MarkRowsSynced("typed_text", typedIds);
+            _db.MarkRowsSynced("meeting_calls", callIds);
             _activityRowsSent += bucketIds.Count;
             _typedRowsSent += typedIds.Count;
-            Logger.Info($"Activity upload: {bucketIds.Count} buckets, {typedIds.Count} typed rows " +
-                        $"(total {_activityRowsSent}/{_typedRowsSent})");
+            if (heartbeatOnly) return;
+            Logger.Info($"Activity upload: {bucketIds.Count} buckets, {typedIds.Count} typed rows, " +
+                        $"{callIds.Count} calls (total {_activityRowsSent}/{_typedRowsSent})");
         }
     }
 

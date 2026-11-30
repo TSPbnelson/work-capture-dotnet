@@ -14,12 +14,29 @@ internal static class Program
     [STAThread]
     static void Main(string[] args)
     {
-        // Ensure single instance
-        using var mutex = new Mutex(true, "WorkCapture_SingleInstance", out bool createdNew);
+        // One worker per interactive session, launched by the "WorkCapture Worker" scheduled task at
+        // logon and on every RDP reconnect (see scripts/Install-ActiveSession.ps1), or by a hand
+        // double-click. Task Scheduler builds the correct interactive-session token — the old SYSTEM
+        // broker's CreateProcessAsUser launch built a subtly-wrong token and the worker died before
+        // this point, which is why the broker was dropped 2026-11-30.
+
+        // Breadcrumb before anything else, so a worker that dies during early startup still leaves a
+        // trace even though the normal Logger isn't up yet.
+        try { System.IO.File.AppendAllText(@"C:\WorkCapture\logs\worker-startup.log",
+            $"{DateTime.Now:o} worker Main entered, args=[{string.Join(" ", args)}]\n"); } catch { }
+
+        // Session-scoped single instance: exactly ONE worker per interactive session, but a NEW session
+        // (RDP reconnect into a fresh session) always gets its own worker, because the Local\ namespace
+        // is per-session on Windows. A task-launched duplicate in a session that already has a worker
+        // exits silently; a hand double-click tells the user. (A GLOBAL mutex would block the new
+        // session's worker — the wrong-session blindness this whole design fixes.)
+        bool taskLaunched = Array.Exists(args, a => a.Equals("--worker", StringComparison.OrdinalIgnoreCase));
+        var mutex = new Mutex(true, @"Local\WorkCapture_SingleInstance", out bool createdNew);
         if (!createdNew)
         {
-            MessageBox.Show("Work Capture is already running.", "Work Capture",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (!taskLaunched)
+                MessageBox.Show("Work Capture is already running in this session.", "Work Capture",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
@@ -58,6 +75,7 @@ internal static class Program
             MessageBox.Show($"Fatal error: {ex.Message}", "Work Capture Error",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
+        GC.KeepAlive(mutex);   // hold the single-instance mutex for the whole process lifetime
     }
 }
 
