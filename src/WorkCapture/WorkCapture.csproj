@@ -12,17 +12,21 @@
     <!-- <ApplicationIcon>Resources\icon.ico</ApplicationIcon> -->
     <AssemblyName>WorkCapture</AssemblyName>
     <RootNamespace>WorkCapture</RootNamespace>
-    <Version>1.10.0</Version>
-    <AssemblyVersion>1.10.0</AssemblyVersion>
+    <Version>1.10.1</Version>
+    <AssemblyVersion>1.10.1</AssemblyVersion>
     <Company>Tier3 MSP</Company>
     <Product>Work Capture</Product>
     <Description>Real-time work tracking and screenshot capture for MSP billing</Description>
     <Copyright>Copyright (c) 2026 Tier3 MSP</Copyright>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <PublishSingleFile>true</PublishSingleFile>
+    <!-- Multi-file publish (1.10.1): the agent ships as WorkCapture.exe + its runtime DLLs in the
+         folder, NOT one self-extracting exe. The single-file host extracted its runtime to %TEMP%
+         on launch, which FAILED when the SYSTEM broker launched the worker cross-session via
+         CreateProcessAsUser (no usable %TEMP% at that point) — the worker died before Main. A
+         folder has nothing to extract, so the broker-launched worker starts normally. -->
+    <PublishSingleFile>false</PublishSingleFile>
     <SelfContained>true</SelfContained>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
-    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
   </PropertyGroup>
 
   <ItemGroup>
