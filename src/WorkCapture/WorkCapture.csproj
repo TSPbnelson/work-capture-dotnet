@@ -12,21 +12,23 @@
     <!-- <ApplicationIcon>Resources\icon.ico</ApplicationIcon> -->
     <AssemblyName>WorkCapture</AssemblyName>
     <RootNamespace>WorkCapture</RootNamespace>
-    <Version>1.10.1</Version>
-    <AssemblyVersion>1.10.1</AssemblyVersion>
+    <Version>1.10.2</Version>
+    <AssemblyVersion>1.10.2</AssemblyVersion>
     <Company>Tier3 MSP</Company>
     <Product>Work Capture</Product>
     <Description>Real-time work tracking and screenshot capture for MSP billing</Description>
     <Copyright>Copyright (c) 2026 Tier3 MSP</Copyright>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <!-- Multi-file publish (1.10.1): the agent ships as WorkCapture.exe + its runtime DLLs in the
-         folder, NOT one self-extracting exe. The single-file host extracted its runtime to %TEMP%
-         on launch, which FAILED when the SYSTEM broker launched the worker cross-session via
-         CreateProcessAsUser (no usable %TEMP% at that point) — the worker died before Main. A
-         folder has nothing to extract, so the broker-launched worker starts normally. -->
-    <PublishSingleFile>false</PublishSingleFile>
+    <!-- Single-file self-contained: one WorkCapture.exe that extracts its runtime to %TEMP% on first
+         launch. 1.10.1 briefly went multi-file chasing an extraction failure, but the real cause was
+         the SYSTEM broker's CreateProcessAsUser launch giving the worker no usable %TEMP%. With the
+         broker gone (1.10.2) the worker is launched by Task Scheduler, which loads the user profile so
+         %TEMP% exists and extraction works — so single-file is kept, which leaves the in-app updater
+         (updates one exe) unchanged. -->
+    <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>true</SelfContained>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
   </PropertyGroup>
 
   <ItemGroup>

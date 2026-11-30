@@ -4,9 +4,10 @@ namespace WorkCapture.Detection;
 
 /// <summary>
 /// Connect state of THIS process's own session (worker side). The worker uses it to self-exit when
-/// its session goes Disconnected, so it never lingers capturing a dead desktop — the broker then
-/// starts a fresh worker in whatever session becomes active. Mirrors the WTS_CURRENT_SESSION check
-/// ActivityRecorder already uses for session_state.
+/// its session goes Disconnected, so it never lingers capturing a dead desktop — the "WorkCapture
+/// Worker" scheduled task then starts a fresh worker in whatever session becomes active (its logon /
+/// reconnect triggers). Mirrors the WTS_CURRENT_SESSION check ActivityRecorder already uses for
+/// session_state.
 /// </summary>
 public static class SessionInfo
 {

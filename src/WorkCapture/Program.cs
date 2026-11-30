@@ -14,36 +14,30 @@ internal static class Program
     [STAThread]
     static void Main(string[] args)
     {
-        // --broker: run as the LocalSystem session broker (no UI). It launches a --worker into
-        // whichever session the user is actually active in, following RDP reconnects. This is the
-        // fix for the wrong-session blindness bug. See Broker/SessionBroker.cs.
-        if (Array.Exists(args, a => a.Equals("--broker", StringComparison.OrdinalIgnoreCase)))
-        {
-            RunBroker();
-            return;
-        }
+        // One worker per interactive session, launched by the "WorkCapture Worker" scheduled task at
+        // logon and on every RDP reconnect (see scripts/Install-ActiveSession.ps1), or by a hand
+        // double-click. Task Scheduler builds the correct interactive-session token — the old SYSTEM
+        // broker's CreateProcessAsUser launch built a subtly-wrong token and the worker died before
+        // this point, which is why the broker was dropped 2026-11-30.
 
         // Breadcrumb before anything else, so a worker that dies during early startup still leaves a
         // trace even though the normal Logger isn't up yet.
         try { System.IO.File.AppendAllText(@"C:\WorkCapture\logs\worker-startup.log",
             $"{DateTime.Now:o} worker Main entered, args=[{string.Join(" ", args)}]\n"); } catch { }
 
-        // Worker. When launched by the broker (--worker) the broker already guarantees exactly ONE
-        // worker in the active session, so the single-instance mutex is SKIPPED. That guard was
-        // colliding under the broker — every broker-launched worker exited on it before startup,
-        // which the broker saw as a dead worker and relaunched, 5 s forever. The guard stays only for
-        // a hand-started worker (no --worker arg).
-        bool brokerManaged = Array.Exists(args, a => a.Equals("--worker", StringComparison.OrdinalIgnoreCase));
-        Mutex? mutex = null;
-        if (!brokerManaged)
+        // Session-scoped single instance: exactly ONE worker per interactive session, but a NEW session
+        // (RDP reconnect into a fresh session) always gets its own worker, because the Local\ namespace
+        // is per-session on Windows. A task-launched duplicate in a session that already has a worker
+        // exits silently; a hand double-click tells the user. (A GLOBAL mutex would block the new
+        // session's worker — the wrong-session blindness this whole design fixes.)
+        bool taskLaunched = Array.Exists(args, a => a.Equals("--worker", StringComparison.OrdinalIgnoreCase));
+        var mutex = new Mutex(true, @"Local\WorkCapture_SingleInstance", out bool createdNew);
+        if (!createdNew)
         {
-            mutex = new Mutex(true, "WorkCapture_SingleInstance", out bool createdNew);
-            if (!createdNew)
-            {
-                MessageBox.Show("Work Capture is already running.", "Work Capture",
+            if (!taskLaunched)
+                MessageBox.Show("Work Capture is already running in this session.", "Work Capture",
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
+            return;
         }
 
         // Enable visual styles for modern UI
@@ -82,24 +76,6 @@ internal static class Program
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         GC.KeepAlive(mutex);   // hold the single-instance mutex for the whole process lifetime
-    }
-
-    /// <summary>Run as the LocalSystem session broker (no UI).</summary>
-    private static void RunBroker()
-    {
-        try
-        {
-            var settings = Settings.Load();
-            var dir = Path.GetDirectoryName(settings.Storage.LogPath) ?? AppContext.BaseDirectory;
-            Logger.Initialize(Path.Combine(dir, "broker.log"));
-            Logger.Info("WorkCapture broker process starting...");
-            new WorkCapture.Broker.SessionBroker().Run();
-            Logger.Info("WorkCapture broker process stopped.");
-        }
-        catch (Exception ex)
-        {
-            try { Logger.Error($"Broker fatal: {ex}"); } catch { /* logging unavailable */ }
-        }
     }
 }
 

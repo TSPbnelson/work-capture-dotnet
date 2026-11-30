@@ -148,7 +148,8 @@ public class TrayApplication : IDisposable
         Start();
 
         // Worker self-watch: if our own session goes Disconnected we are capturing a dead desktop.
-        // Exit so the broker starts a fresh worker in the session the user is actually using.
+        // Exit so this session's worker goes away; the "WorkCapture Worker" scheduled task starts a
+        // fresh worker in whatever session the user reconnects to (its reconnect trigger).
         StartSessionSelfWatch();
 
         // Run message loop (required for tray icon)
@@ -168,7 +169,7 @@ public class TrayApplication : IDisposable
             _disconnectedSince ??= DateTime.UtcNow;
             if (DateTime.UtcNow - _disconnectedSince.Value >= TimeSpan.FromSeconds(30))
             {
-                Logger.Info("Worker session Disconnected >=30s; exiting so the broker can relaunch in the active session.");
+                Logger.Info("Worker session Disconnected >=30s; exiting so the Worker task can relaunch in the active session.");
                 Application.Exit();
             }
         };
