@@ -146,22 +146,24 @@ internal static class SessionNative
     /// </summary>
     internal static int LaunchInSession(int sessionId, string commandLine, string workingDir)
     {
-        IntPtr userToken = IntPtr.Zero, dupToken = IntPtr.Zero, env = IntPtr.Zero;
+        IntPtr userToken = IntPtr.Zero, env = IntPtr.Zero;
         try
         {
+            // WTSQueryUserToken returns a PRIMARY token for the session's user, usable directly with
+            // CreateProcessAsUser. (The earlier code duplicated it to a SecurityIdentification token,
+            // which gave the worker a broken environment — no usable %TEMP%, so the single-file .NET
+            // host could not extract its runtime and the worker died before Main.)
             if (!WTSQueryUserToken(sessionId, out userToken))
                 throw new InvalidOperationException($"WTSQueryUserToken failed: {Marshal.GetLastWin32Error()}");
 
-            if (!DuplicateTokenEx(userToken, MAXIMUM_ALLOWED, IntPtr.Zero,
-                    SECURITY_IMPERSONATION_LEVEL.SecurityIdentification, TOKEN_TYPE.TokenPrimary, out dupToken))
-                throw new InvalidOperationException($"DuplicateTokenEx failed: {Marshal.GetLastWin32Error()}");
-
-            CreateEnvironmentBlock(out env, dupToken, false);  // best-effort; null env still works
+            // A real environment block is REQUIRED: the single-file host extracts to %TEMP% from it.
+            bool haveEnv = CreateEnvironmentBlock(out env, userToken, false);
+            if (!haveEnv) env = IntPtr.Zero;
 
             var si = new STARTUPINFO { cb = Marshal.SizeOf<STARTUPINFO>(), lpDesktop = @"winsta0\default" };
-            uint flags = CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW;
+            uint flags = CREATE_NO_WINDOW | (haveEnv ? CREATE_UNICODE_ENVIRONMENT : 0u);
 
-            if (!CreateProcessAsUser(dupToken, null, commandLine, IntPtr.Zero, IntPtr.Zero, false,
+            if (!CreateProcessAsUser(userToken, null, commandLine, IntPtr.Zero, IntPtr.Zero, false,
                     flags, env, workingDir, ref si, out var pi))
                 throw new InvalidOperationException($"CreateProcessAsUser failed: {Marshal.GetLastWin32Error()}");
 
@@ -172,7 +174,6 @@ internal static class SessionNative
         finally
         {
             if (env != IntPtr.Zero) DestroyEnvironmentBlock(env);
-            if (dupToken != IntPtr.Zero) CloseHandle(dupToken);
             if (userToken != IntPtr.Zero) CloseHandle(userToken);
         }
     }
